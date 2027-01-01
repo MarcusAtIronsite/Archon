@@ -9,6 +9,7 @@ import {
   getUserGithubTokenRecord,
 } from '@archon/core';
 import { isWebAuthEnabled, getSignupMode } from '../auth';
+import { oidcConfig } from '../auth/oidc';
 import { routeWriters } from '../services/route-writers';
 import {
   apiError,
@@ -117,7 +118,11 @@ export function registerAuthRoutes(app: OpenAPIHono): void {
   // before Better Auth's handler runs, so the request reaches here untouched
   // (see mountWebAuth in server-routes.ts).
   registerOpenApiRoute(authStatusRoute, c => {
-    return c.json({ enabled: isWebAuthEnabled(), signup: getSignupMode() });
+    return c.json({
+      enabled: isWebAuthEnabled(),
+      signup: getSignupMode(),
+      sso: oidcConfig() !== null,
+    });
   });
 
   // ---- GitHub device-flow connect endpoints ----

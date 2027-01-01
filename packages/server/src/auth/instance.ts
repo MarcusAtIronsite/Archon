@@ -22,6 +22,7 @@ import { getOAuthProviderApi, type ActiveAccessTokenPayload } from '@better-auth
 import { betterAuth } from 'better-auth';
 import type { BetterAuthPlugin, User } from 'better-auth';
 import { APIError, createAuthEndpoint, createAuthMiddleware, isAPIError } from 'better-auth/api';
+import { decryptOAuthToken, setTokenUtil } from 'better-auth/oauth2';
 import { Pool } from 'pg';
 import { z } from 'zod';
 import { endRevokedOAuthGrants } from '@archon/core/db/oauth-grants';
@@ -41,6 +42,12 @@ import {
 } from './mcp-oauth';
 import { mcpOAuthClientExpiry } from './mcp-oauth-client-expiry';
 import { withLoggedFetchFailure } from './mcp-oauth-refusals';
+import { createOidcProvider, isOidcCallback, oidcConfig } from './oidc';
+import {
+  postgresOidcMembershipStore,
+  recheckOidcMembers,
+  type AuthInternals,
+} from './oidc-membership';
 import { CLIENT_ADDRESS_HEADER } from './client-address';
 
 const log = createLogger('web-auth');
@@ -58,6 +65,9 @@ let authPool: Pool | null = null;
 
 // The MCP OAuth resolution the built instance was configured with.
 let mcpOAuth: McpOAuth = { kind: 'off', reason: 'no_web_login' };
+
+// The OIDC membership re-check (./oidc-membership), running while an OIDC provider is configured.
+let oidcRecheckTimer: ReturnType<typeof setInterval> | null = null;
 
 /**
  * Resolve the singleton Better Auth instance, or `null` when web auth is
@@ -341,6 +351,22 @@ function buildAuth(env: NodeJS.ProcessEnv) {
   // OFF (login only) rather than silently open on a reachable URL.
   const signupDisabled = getSignupMode(env) === 'disabled';
   const oauth = resolveMcpOAuth(env);
+  const oidc = oidcConfig(env);
+  const oidcProvider = oidc ? createOidcProvider(oidc) : null;
+  // Better Auth's token helpers take its context with the generic type, which only a plugin's
+  // init receives (the instance's own context type is invariant in its options).
+  let oidcInternals: AuthInternals | undefined;
+  const oidcMembership: BetterAuthPlugin = {
+    id: 'archon-oidc-membership',
+    init(ctx) {
+      oidcInternals = {
+        decrypt: async token => decryptOAuthToken(token, ctx),
+        encrypt: async token => (await setTokenUtil(token, ctx)) ?? token,
+        updateAccount: (id, data) => ctx.internalAdapter.updateAccount(id, data),
+        deleteUserSessions: userId => ctx.internalAdapter.deleteUserSessions(userId),
+      };
+    },
+  };
 
   // Dedicated small pool; Better Auth requires a real pg.Pool. Retained at module
   // scope so closeAuth() can end it on shutdown.
@@ -374,15 +400,23 @@ function buildAuth(env: NodeJS.ProcessEnv) {
     emailAndPassword: { enabled: true, disableSignUp: signupDisabled },
     user: { modelName: 'remote_agent_auth_user' },
     session: { modelName: 'remote_agent_auth_session' },
-    account: { modelName: 'remote_agent_auth_account' },
+    // Encrypted with the auth secret: an OIDC account's refresh token can mint new company logins.
+    account: { modelName: 'remote_agent_auth_account', encryptOAuthTokens: true },
     verification: { modelName: 'remote_agent_auth_verification' },
-    plugins: oauth.kind === 'on' ? mcpOAuthPlugins(oauth) : [],
+    plugins: [
+      ...(oauth.kind === 'on' ? mcpOAuthPlugins(oauth) : []),
+      ...(oidcProvider ? [oidcProvider.plugin, oidcMembership] : []),
+    ],
     databaseHooks: {
       user: {
         create: {
           before: async (
-            user: User & Record<string, unknown>
+            user: User & Record<string, unknown>,
+            ctx
           ): Promise<{ data: User & Record<string, unknown> }> => {
+            // The OIDC provider already decided who is on the team (./oidc), so its sign-in
+            // creates the user whatever the email signup posture is.
+            if (oidc && isOidcCallback(ctx)) return { data: user };
             // Defense in depth: `disableSignUp` (set above from getSignupMode)
             // already blocks registration in `disabled` mode before this hook
             // runs — re-check here so the hook stays correct on its own if that
@@ -410,6 +444,22 @@ function buildAuth(env: NodeJS.ProcessEnv) {
     },
   });
   mcpOAuth = oauth;
+  if (oidc && oidcProvider) {
+    const store = postgresOidcMembershipStore(authPool, async () => {
+      await auth.$context; // runs the plugins' init
+      if (!oidcInternals) throw new Error('archon-oidc-membership was not initialized');
+      return oidcInternals;
+    });
+    let running = false;
+    oidcRecheckTimer = setInterval(() => {
+      if (running) return; // a slow provider never stacks checks
+      running = true;
+      recheckOidcMembers(store, oidcProvider.refresh, log)
+        .catch((err: unknown) => log.error({ err }, 'oidc.member_recheck_failed'))
+        .finally(() => (running = false));
+    }, oidc.recheckSeconds * 1000);
+    oidcRecheckTimer.unref();
+  }
   return auth;
 }
 
@@ -418,6 +468,8 @@ function buildAuth(env: NodeJS.ProcessEnv) {
  * disabled (no pool was ever created).
  */
 export async function closeAuth(): Promise<void> {
+  clearInterval(oidcRecheckTimer ?? undefined);
+  oidcRecheckTimer = null;
   if (authPool) {
     await authPool.end();
     authPool = null;
@@ -428,5 +480,7 @@ export async function closeAuth(): Promise<void> {
 export function resetAuthForTest(): void {
   cached = undefined;
   authPool = null;
+  clearInterval(oidcRecheckTimer ?? undefined);
+  oidcRecheckTimer = null;
   mcpOAuth = { kind: 'off', reason: 'no_web_login' };
 }

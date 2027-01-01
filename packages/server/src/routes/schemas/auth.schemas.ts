@@ -13,6 +13,8 @@ export const authStatusResponseSchema = z
   .object({
     enabled: z.boolean(),
     signup: z.enum(['allowlist', 'open', 'disabled']),
+    /** Whether the login page offers sign-in through the install's OIDC provider. */
+    sso: z.boolean(),
   })
   .openapi('AuthStatusResponse');
 
