@@ -12,6 +12,21 @@
  * listed.
  */
 import { dlopen, FFIType, ptr } from 'bun:ffi';
+import { appendFileSync } from 'node:fs';
+
+/** Evidence branch only: one JSON line per event, in a directory the CI job makes. */
+export function diag(event: Record<string, unknown>): void {
+  try {
+    appendFileSync(
+      `D:\\a\\_temp\\tree-diag\\${String(process.pid)}.jsonl`,
+      JSON.stringify({ at: new Date().toISOString(), proc: process.pid, ...event }, (_, v) =>
+        typeof v === 'bigint' ? (v < 10_000_000_000_000_000n ? String(v) : fromFileTime(v).toISOString()) : v
+      ) + '\n'
+    );
+  } catch {
+    // Outside that job there is no directory.
+  }
+}
 
 /**
  * How long the stop keeps ending members and reading the table for the tree to leave it. A
@@ -92,6 +107,10 @@ interface TreeMember extends WindowsProcessIdentity {
  */
 export class WindowsProcessTree {
   private readonly members: TreeMember[];
+  private diagRoot: number | undefined;
+  private diagReads = 0;
+  private diagLeft = '';
+  private readonly diagSeen = new Set<string>();
 
   private constructor(root: TreeMember) {
     this.members = [root];
@@ -130,7 +149,13 @@ export class WindowsProcessTree {
     listing: WindowsProcessListing,
     spawnedAt: bigint
   ): WindowsProcessTree {
-    return new WindowsProcessTree({ pid: rootPid, created: spawnedAt, goneBy: listing.takenAt });
+    const tree = new WindowsProcessTree({
+      pid: rootPid,
+      created: spawnedAt,
+      goneBy: listing.takenAt,
+    });
+    tree.diagRoot = rootPid;
+    return tree;
   }
 
   /**
@@ -143,22 +168,56 @@ export class WindowsProcessTree {
       if (member.goneBy !== undefined) continue;
       if (!listing.rows.some(row => isMember(row, member))) member.goneBy = listing.takenAt;
     }
+    const tree = this.diagRoot;
+    if (tree !== undefined) {
+      this.diagReads++;
+      for (const member of this.members) {
+        const now = listing.rows.find(row => row.pid === member.pid);
+        if (now === undefined || now.created === null || now.created === member.created) continue;
+        const key = `${String(now.pid)}@${String(now.created)}`;
+        if (this.diagSeen.has(key)) continue;
+        this.diagSeen.add(key);
+        diag({ ev: 'number-now-held-by', tree, read: this.diagReads, member, now });
+      }
+    }
     let grew = true;
     while (grew) {
       grew = false;
       for (const row of listing.rows) {
         if (this.members.some(member => isMember(row, member))) continue;
         if (this.members.some(parent => isChildOf(row, parent))) {
+          if (tree !== undefined) {
+            const via = this.members.find(parent => isChildOf(row, parent));
+            const parentRow = listing.rows.find(other => other.pid === row.parentPid);
+            diag({ ev: 'join', tree, read: this.diagReads, takenAt: listing.takenAt, row, via: { ...via }, parentRow });
+          }
           this.members.push({ pid: row.pid, created: row.created, goneBy: undefined });
           grew = true;
         }
       }
     }
-    return this.members.flatMap(member => {
+    const left = this.members.flatMap(member => {
       if (member.goneBy !== undefined) return [];
       const row = listing.rows.find(candidate => isMember(candidate, member));
       return row ? [{ ...row, created: member.created }] : [];
     });
+    if (tree !== undefined) {
+      const key = left.map(row => row.pid).join(',');
+      if (this.diagReads === 1)
+        diag({
+          ev: 'first',
+          tree,
+          takenAt: listing.takenAt,
+          spawnedAt: this.members[0]?.created,
+          unreadable: listing.rows.filter(row => row.created === null),
+          left: left.length,
+          rows: left.length > 0 ? listing.rows : listing.rows.length,
+        });
+      else if (key !== this.diagLeft)
+        diag({ ev: 'left', tree, read: this.diagReads, takenAt: listing.takenAt, left });
+      this.diagLeft = key;
+    }
+    return left;
   }
 }
 

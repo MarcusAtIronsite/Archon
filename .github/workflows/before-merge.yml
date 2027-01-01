@@ -1,32 +1,47 @@
-# Runs, on a branch, the jobs of test.yml that a pull request skips, before it merges:
-#
-#   gh workflow run before-merge.yml --ref <branch>
-#
-# test.yml decides which jobs those are and judges them; its header says where each job is
-# covered. This is a workflow of its own, not an input of test.yml, because a reader of a commit's
-# checks takes the newest check of a name within one workflow (`latestCheckRuns` in
-# packages/adapters): inside test.yml, the Linux jobs this run skips would hide the results the
-# pull request's own run gave them.
-#
-# There is no `concurrency` here. test.yml's own block applies to the call, and its group is made
-# of this workflow's name and the branch, so a newer start replaces the older one on that branch.
-# The same group here would make GitHub cancel the call as a deadlock.
 name: Before merge
-
 on:
   workflow_dispatch:
-
+permissions:
+  contents: read
 jobs:
-  # The checks appear as `Only what pull requests skip / <job>`, so the result, `... / Test Suite`,
-  # does not read as the whole suite.
-  skipped-by-pull-requests:
-    name: Only what pull requests skip
-    # GitHub refuses the call unless it grants every permission a job of test.yml asks for, the
-    # jobs this run skips included.
-    permissions:
-      contents: read
-      actions: write
-      issues: write
-    uses: ./.github/workflows/test.yml
-    with:
-      only-what-pull-requests-skip: true
+  evidence:
+    name: ${{ matrix.shard.check }} ${{ matrix.copy }}
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        copy: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard:
+          - { check: cli-tests, part: 1/2 }
+          - { check: package-tests, part: 2/2 }
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.5.0'
+      - uses: astral-sh/setup-uv@v4
+      - run: bun install --frozen-lockfile
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
+      - run: uv run python -c "print('uv warm')"
+      - run: New-Item -ItemType Directory -Force D:\a\_temp\tree-diag
+      - name: Validate
+        timeout-minutes: 25
+        env:
+          ARCHON_TEST_PART: ${{ matrix.shard.part }}
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: |
+          $env:PATH = "C:\Program Files\Git\mingw64\bin;$env:PATH"
+          bun run validate --only ${{ matrix.shard.check }}
+      - name: Holds
+        if: always()
+        run: Get-ChildItem D:\a\_temp\tree-diag | Get-Content | Select-String '"ev":"HOLD'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diag-${{ matrix.shard.check }}-${{ matrix.copy }}
+          path: D:\a\_temp\tree-diag
+          retention-days: 90

@@ -1,7 +1,8 @@
 import type { ChildProcess } from 'node:child_process';
 import type { OwnedTree } from '@archon/paths/owned-tree';
 import { awaitProcessGroupsGone } from '@archon/paths/plugin-process';
-import { describeProcess, type TreeProcess } from '@archon/paths/windows-process-tree';
+import { spawnSync } from 'node:child_process';
+import { describeProcess, diag, type TreeProcess } from '@archon/paths/windows-process-tree';
 
 /** A process tree a host node started, as whoever ends it sees it. */
 export interface NodeTree {
@@ -189,9 +190,23 @@ async function stillListed(
     [...failures].map(async ([entry, reason]) => {
       try {
         const left = await leftUntil(deadline, entry.tree);
+        if (left.length > 0 && !left.some(({ pid }) => pid === 77 || pid === 424242)) {
+          const ids = left.map(({ pid }) => `ProcessId=${String(pid)} OR ParentProcessId=${String(pid)}`);
+          const details = spawnSync(
+            'powershell.exe',
+            [
+              '-NoProfile',
+              '-Command',
+              `Get-CimInstance Win32_Process -Filter "${ids.join(' OR ')}" | Select-Object ProcessId,ParentProcessId,Name,CreationDate,CommandLine | ConvertTo-Json -Compress`,
+            ],
+            { encoding: 'utf8', timeout: 20_000, windowsHide: true }
+          );
+          diag({ ev: 'HOLD', tree: entry.pgid, node: entry.nodeId, reason, left, details: details.stdout, error: details.stderr });
+        }
         if (left.length > 0)
           running.set(entry, `${reason}: ${left.map(describeProcess).join(', ')}`);
       } catch (error) {
+        diag({ ev: 'HOLD-unreadable', tree: entry.pgid, error: String(error) });
         running.set(entry, error instanceof Error ? error.message : String(error));
       }
     })
