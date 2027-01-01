@@ -77,6 +77,18 @@ export function LoginPage(): React.ReactElement {
     }
   }
 
+  // Leaves for the OIDC provider. The OAuth provider client adds this page's signed query, so an
+  // MCP client's authorization continues after the provider sends the person back.
+  async function handleSso(): Promise<void> {
+    setError(null);
+    setSubmitting(true);
+    const result = await signIn.social({ provider: 'oidc', callbackURL: returnTo });
+    if (result.error) {
+      setError(result.error.message ?? 'SSO sign-in failed. Please try again.');
+      setSubmitting(false);
+    }
+  }
+
   // Self-serve signup is off when the server reports `disabled` (no allowlist +
   // no open-signup flag). Hide the signup affordance entirely so we don't invite
   // a registration the server will only 403. Defaults to allowed while status is
@@ -109,6 +121,19 @@ export function LoginPage(): React.ReactElement {
           <div className="mb-4 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
             {error}
           </div>
+        )}
+        {status?.sso && !isSignup && (
+          <>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => void handleSso()}
+              className="mb-4 h-10 w-full rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground hover:opacity-90 focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
+            >
+              Sign in with SSO
+            </button>
+            <p className="mb-4 text-center text-xs text-text-secondary">or with email</p>
+          </>
         )}
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-3">

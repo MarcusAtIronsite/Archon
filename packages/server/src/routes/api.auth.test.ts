@@ -323,7 +323,7 @@ describe('GET /api/auth/status', () => {
     const app = makeApp();
     const res = await app.request('/api/auth/status');
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ enabled: false, signup: 'disabled' });
+    expect(await res.json()).toEqual({ enabled: false, signup: 'disabled', sso: false });
   });
 
   test('enabled + no allowlist → { enabled: true, signup: disabled } (safe default)', async () => {
@@ -331,7 +331,7 @@ describe('GET /api/auth/status', () => {
     const app = makeApp();
     const res = await app.request('/api/auth/status');
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ enabled: true, signup: 'disabled' });
+    expect(await res.json()).toEqual({ enabled: true, signup: 'disabled', sso: false });
   });
 
   test('enabled + allowlist → { enabled: true, signup: allowlist }', async () => {
@@ -340,7 +340,7 @@ describe('GET /api/auth/status', () => {
     const app = makeApp();
     const res = await app.request('/api/auth/status');
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ enabled: true, signup: 'allowlist' });
+    expect(await res.json()).toEqual({ enabled: true, signup: 'allowlist', sso: false });
   });
 });
 

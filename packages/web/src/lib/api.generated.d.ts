@@ -12387,6 +12387,7 @@ export interface components {
       enabled: boolean;
       /** @enum {string} */
       signup: 'allowlist' | 'open' | 'disabled';
+      sso: boolean;
     };
     GithubDeviceStartResponse: {
       device_code: string;

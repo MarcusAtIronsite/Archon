@@ -33,12 +33,18 @@ function renderGate(status: components['schemas']['AuthStatusResponse']): string
 
 describe('Console authentication boundary', () => {
   test('solo installs render the console without a session', () => {
-    expect(renderGate({ enabled: false, signup: 'disabled' })).toContain('Protected console');
+    expect(renderGate({ enabled: false, signup: 'disabled', sso: false })).toContain(
+      'Protected console'
+    );
   });
   test('enabled auth requires a session', () => {
-    expect(renderGate({ enabled: true, signup: 'disabled' })).not.toContain('Protected console');
+    expect(renderGate({ enabled: true, signup: 'disabled', sso: false })).not.toContain(
+      'Protected console'
+    );
     session = { user: { id: 'operator' } };
-    expect(renderGate({ enabled: true, signup: 'disabled' })).toContain('Protected console');
+    expect(renderGate({ enabled: true, signup: 'disabled', sso: false })).toContain(
+      'Protected console'
+    );
   });
 });
 
